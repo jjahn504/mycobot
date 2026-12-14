@@ -1,0 +1,11 @@
+[package]
+name = "robot"
+version = "0.1.0"
+edition = "2021"
+description = "MyCobot 280 M5Stack robot arm controller"
+
+[dependencies]
+serialport = "4"
+thiserror = "1"
+eframe = "0.31"
+egui = "0.31"
