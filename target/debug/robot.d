@@ -1,1 +1,0 @@
-C:\Users\user\Documents\github\mycobot\target\debug\robot.exe: C:\Users\user\Documents\github\mycobot\robot\src\app.rs C:\Users\user\Documents\github\mycobot\robot\src\error.rs C:\Users\user\Documents\github\mycobot\robot\src\main.rs C:\Users\user\Documents\github\mycobot\robot\src\protocol.rs C:\Users\user\Documents\github\mycobot\robot\src\robot.rs
