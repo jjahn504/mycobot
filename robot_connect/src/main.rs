@@ -15,6 +15,7 @@ const FOOTER: u8 = 0xFA;
 const CMD_ATOM_STATUS: u8 = 0x12;
 const CMD_SET_COLOR: u8 = 0x6A;
 const CMD_SEND_ANGLE: u8 = 0x21;
+const CMD_SEND_ANGLES: u8 = 0x22;
 const CMD_IS_MOVING: u8 = 0x2B;
 
 fn build_frame(cmd: u8, data: &[u8]) -> Vec<u8> {
@@ -24,6 +25,23 @@ fn build_frame(cmd: u8, data: &[u8]) -> Vec<u8> {
     frame.extend_from_slice(data);
     frame.push(FOOTER);
     frame
+}
+
+fn wait_moving(port: &mut Box<dyn serialport::SerialPort>) {
+    thread::sleep(Duration::from_millis(200));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if Instant::now() > deadline { break; }
+        port.clear(serialport::ClearBuffer::Input).ok();
+        let q = build_frame(CMD_IS_MOVING, &[]);
+        if port.write_all(&q).is_err() || port.flush().is_err() { break; }
+        match read_response(port, CMD_IS_MOVING, Duration::from_millis(1_000)) {
+            Some(d) if d.first().copied().unwrap_or(0) == 0 => break,
+            None => break,
+            _ => {}
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Read the first valid response frame for `expected_cmd` within `timeout`.
@@ -81,6 +99,7 @@ enum Cmd {
     Disconnect,
     SetColor { r: u8, g: u8, b: u8 },
     SendAngle { joint: u8, angle: f32, speed: u8 },
+    SendAngles { angles: [f32; 6], speed: u8 },
 }
 
 #[derive(Debug)]
@@ -89,7 +108,7 @@ enum Resp {
     Connected,
     Disconnected,
     Ok,
-    MoveDone,
+    MoveDone(String),
     Err(String),
 }
 
@@ -102,8 +121,8 @@ struct App {
     connecting: bool,
     busy: bool,
     rgb: [f32; 3],
-    j6_angle: f32,
-    j6_speed: u8,
+    joint_angles: [f32; 6],
+    joint_speed: u8,
     log: Vec<(String, bool)>,
 
     cmd_tx: std::sync::mpsc::SyncSender<Cmd>,
@@ -214,22 +233,35 @@ impl App {
                             match p.write_all(&frame).and_then(|_| p.flush()) {
                                 Err(e) => { push(&queue_w, Resp::Err(e.to_string())); }
                                 Ok(_) => {
-                                    // Wait for motion to complete
-                                    thread::sleep(Duration::from_millis(200));
-                                    let deadline = Instant::now() + Duration::from_secs(30);
-                                    loop {
-                                        if Instant::now() > deadline { break; }
-                                        p.clear(serialport::ClearBuffer::Input).ok();
-                                        let q = build_frame(CMD_IS_MOVING, &[]);
-                                        if p.write_all(&q).is_err() || p.flush().is_err() { break; }
-                                        match read_response(p, CMD_IS_MOVING, Duration::from_millis(1_000)) {
-                                            Some(d) if d.first().copied().unwrap_or(0) == 0 => break,
-                                            None => break,
-                                            _ => {}
-                                        }
-                                        thread::sleep(Duration::from_millis(100));
-                                    }
-                                    push(&queue_w, Resp::MoveDone);
+                                    wait_moving(p);
+                                    push(&queue_w, Resp::MoveDone(format!("J{joint} → {angle:.1}°")));
+                                }
+                            }
+                        } else {
+                            push(&queue_w, Resp::Err("Not connected".into()));
+                        }
+                    }
+
+                    // ── send all joint angles ─────────────────────────────────
+                    Cmd::SendAngles { angles, speed } => {
+                        if let Some(ref mut p) = port {
+                            let sp = speed.clamp(1, 100);
+                            let mut data = Vec::with_capacity(13);
+                            for a in angles {
+                                let v = (a * 100.0).round() as i16;
+                                data.extend_from_slice(&v.to_be_bytes());
+                            }
+                            data.push(sp);
+                            let frame = build_frame(CMD_SEND_ANGLES, &data);
+                            match p.write_all(&frame).and_then(|_| p.flush()) {
+                                Err(e) => { push(&queue_w, Resp::Err(e.to_string())); }
+                                Ok(_) => {
+                                    wait_moving(p);
+                                    push(&queue_w, Resp::MoveDone(
+                                        format!("All → [{:.1} {:.1} {:.1} {:.1} {:.1} {:.1}]°",
+                                            angles[0], angles[1], angles[2],
+                                            angles[3], angles[4], angles[5])
+                                    ));
                                 }
                             }
                         } else {
@@ -249,8 +281,8 @@ impl App {
             connecting: false,
             busy: false,
             rgb: [0.0, 1.0, 0.0],
-            j6_angle: 0.0,
-            j6_speed: 50,
+            joint_angles: [0.0; 6],
+            joint_speed: 50,
             log: Vec::new(),
             cmd_tx,
             resp_queue: queue,
@@ -282,9 +314,9 @@ impl App {
                     let [r, g, b] = self.rgb.map(|v| (v * 255.0) as u8);
                     self.push_log(format!("LED → R:{r} G:{g} B:{b}"), false);
                 }
-                Resp::MoveDone => {
+                Resp::MoveDone(msg) => {
                     self.busy = false;
-                    self.push_log(format!("J6 → {:.1}°", self.j6_angle), false);
+                    self.push_log(msg, false);
                 }
                 Resp::Err(e) => {
                     self.connecting = false;
@@ -416,28 +448,54 @@ impl eframe::App for App {
                 ui.add_space(16.0);
                 ui.separator();
                 ui.add_space(8.0);
-                ui.heading("J6 Motor");
+                ui.heading("Joint Motors");
                 ui.add_space(8.0);
 
-                ui.horizontal(|ui| {
-                    ui.label("Angle:");
-                    ui.add(egui::Slider::new(&mut self.j6_angle, -170.0_f32..=170.0).suffix("°"));
-                });
+                let can_send = self.connected && !self.busy;
+
+                egui::Grid::new("joints_grid")
+                    .num_columns(3)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        for i in 0..6usize {
+                            ui.label(format!("J{}", i + 1));
+                            ui.add(egui::Slider::new(
+                                &mut self.joint_angles[i],
+                                -170.0_f32..=170.0,
+                            ).suffix("°"));
+                            if ui.add_enabled(
+                                can_send,
+                                egui::Button::new(format!("Send J{}", i + 1)),
+                            ).clicked() {
+                                self.busy = true;
+                                self.send(Cmd::SendAngle {
+                                    joint: (i + 1) as u8,
+                                    angle: self.joint_angles[i],
+                                    speed: self.joint_speed,
+                                });
+                            }
+                            ui.end_row();
+                        }
+                    });
+
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label("Speed:");
-                    let mut s = self.j6_speed as i32;
+                    let mut s = self.joint_speed as i32;
                     ui.add(egui::Slider::new(&mut s, 1..=100));
-                    self.j6_speed = s as u8;
+                    self.joint_speed = s as u8;
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let can_send = self.connected && !self.busy;
                     if ui.add_enabled(
                         can_send,
-                        egui::Button::new("Send J6").min_size(egui::vec2(80.0, 32.0)),
+                        egui::Button::new("Send All").min_size(egui::vec2(80.0, 32.0)),
                     ).clicked() {
                         self.busy = true;
-                        self.send(Cmd::SendAngle { joint: 6, angle: self.j6_angle, speed: self.j6_speed });
+                        self.send(Cmd::SendAngles {
+                            angles: self.joint_angles,
+                            speed: self.joint_speed,
+                        });
                     }
                     if self.busy {
                         ui.spinner();
@@ -453,7 +511,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("MyCobot Connect")
-            .with_inner_size([380.0, 480.0]),
+            .with_inner_size([420.0, 680.0]),
         ..Default::default()
     };
     eframe::run_native(
