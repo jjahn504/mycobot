@@ -183,6 +183,20 @@ impl MyCobot {
         })
     }
 
+    fn wait_until_stopped(&mut self) {
+        // M5Stack이 Atom에 명령을 릴레이할 시간을 줌
+        std::thread::sleep(Duration::from_millis(200));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if Instant::now() > deadline { break; }
+            match self.is_moving() {
+                Ok(false) => break,
+                Ok(true) => std::thread::sleep(Duration::from_millis(100)),
+                Err(_) => break,
+            }
+        }
+    }
+
     pub fn send_angles(&mut self, angles: &Angles, speed: u8) -> Result<()> {
         let speed = speed.clamp(1, 100);
         let mut data = Vec::with_capacity(13);
@@ -190,7 +204,9 @@ impl MyCobot {
             data.extend_from_slice(&protocol::encode_angle(a));
         }
         data.push(speed);
-        self.send(cmd::SEND_ANGLES, &data)
+        self.send(cmd::SEND_ANGLES, &data)?;
+        self.wait_until_stopped();
+        Ok(())
     }
 
     pub fn send_angle(&mut self, joint: u8, angle: f32, speed: u8) -> Result<()> {
@@ -199,7 +215,9 @@ impl MyCobot {
         data.push(joint);
         data.extend_from_slice(&protocol::encode_angle(angle));
         data.push(speed.clamp(1, 100));
-        self.send(cmd::SEND_ANGLE, &data)
+        self.send(cmd::SEND_ANGLE, &data)?;
+        self.wait_until_stopped();
+        Ok(())
     }
 
     pub fn get_coords(&mut self) -> Result<Coords> {
@@ -225,7 +243,9 @@ impl MyCobot {
         data.extend_from_slice(&protocol::encode_rot(coords.rz));
         data.push(speed.clamp(1, 100));
         data.push(mode);
-        self.send(cmd::SEND_COORDS, &data)
+        self.send(cmd::SEND_COORDS, &data)?;
+        self.wait_until_stopped();
+        Ok(())
     }
 
     pub fn stop(&mut self) -> Result<()> { self.send(cmd::STOP, &[]) }

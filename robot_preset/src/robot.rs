@@ -123,6 +123,24 @@ impl MyCobot {
         })
     }
 
+    fn wait_until_stopped(&mut self) {
+        std::thread::sleep(Duration::from_millis(200));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if Instant::now() > deadline { break; }
+            match self.is_moving() {
+                Ok(false) => break,
+                Ok(true) => std::thread::sleep(Duration::from_millis(100)),
+                Err(_) => break,
+            }
+        }
+    }
+
+    pub fn is_moving(&mut self) -> Result<bool> {
+        let r = self.query(cmd::IS_MOVING, &[])?;
+        Ok(r.first().copied().unwrap_or(0) != 0)
+    }
+
     pub fn send_angles(&mut self, angles: &Angles, speed: u8) -> Result<()> {
         let speed = speed.clamp(1, 100);
         let mut data = Vec::with_capacity(13);
@@ -130,7 +148,9 @@ impl MyCobot {
             data.extend_from_slice(&protocol::encode_angle(a));
         }
         data.push(speed);
-        self.send(cmd::SEND_ANGLES, &data)
+        self.send(cmd::SEND_ANGLES, &data)?;
+        self.wait_until_stopped();
+        Ok(())
     }
 
     pub fn stop(&mut self) -> Result<()> { self.send(cmd::STOP, &[]) }
