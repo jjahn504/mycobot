@@ -57,6 +57,8 @@ impl MyCobot {
         let port = serialport::new(port_name, baud)
             .timeout(Duration::from_millis(100))
             .open()?;
+        // DTR 신호로 M5Stack이 리셋될 수 있으므로 부팅 완료까지 대기
+        std::thread::sleep(Duration::from_millis(2_000));
         Ok(Self { port })
     }
 
@@ -68,7 +70,7 @@ impl MyCobot {
     }
 
     fn read_response(&mut self, expected_cmd: u8) -> Result<Vec<u8>> {
-        let deadline = Instant::now() + Duration::from_millis(1_000);
+        let deadline = Instant::now() + Duration::from_millis(3_000);
         enum S { H1, H2, Len, Data, Footer }
         let mut s = S::H1;
         let mut frame: Vec<u8> = Vec::with_capacity(16);
@@ -94,7 +96,8 @@ impl MyCobot {
                 S::H2 => { if b[0] == HEADER { S::Len } else { S::H1 } }
                 S::Len => {
                     let l = b[0] as usize;
-                    if l == 0 { S::H1 } else { frame_len = l; frame.clear(); S::Data }
+                    // LEN includes FOOTER byte; actual CMD+DATA count is LEN-1
+                    if l < 2 { S::H1 } else { frame_len = l - 1; frame.clear(); S::Data }
                 }
                 S::Data => {
                     frame.push(b[0]);
@@ -119,6 +122,38 @@ impl MyCobot {
 
     fn send(&mut self, command: u8, data: &[u8]) -> Result<()> {
         self.write_frame(command, data)
+    }
+
+    /// GET_ANGLES 프레임을 전송하고 2초간 수신된 모든 raw 바이트를 hex 문자열로 반환.
+    /// 통신 진단용.
+    pub fn raw_dump(&mut self) -> String {
+        let frame = protocol::build_frame(cmd::GET_ANGLES, &[]);
+        let sent_hex: String = frame.iter().map(|b| format!("{b:02X} ")).collect();
+
+        self.port.clear(serialport::ClearBuffer::Input).ok();
+        if self.port.write_all(&frame).is_err() || self.port.flush().is_err() {
+            return format!("send failed | sent: {sent_hex}");
+        }
+
+        let deadline = Instant::now() + Duration::from_millis(2_000);
+        let mut received: Vec<u8> = Vec::new();
+
+        loop {
+            if Instant::now() > deadline { break; }
+            let mut b = [0u8; 1];
+            match self.port.read(&mut b) {
+                Ok(1) => received.push(b[0]),
+                _ => {}
+            }
+        }
+
+        let recv_hex: String = if received.is_empty() {
+            "(no bytes received)".to_owned()
+        } else {
+            received.iter().map(|b| format!("{b:02X} ")).collect()
+        };
+
+        format!("sent: {sent_hex}| recv: {recv_hex}")
     }
 
     // ── power ─────────────────────────────────────────────────────────────────
