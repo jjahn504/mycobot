@@ -11,6 +11,7 @@ use crate::robot::{Angles, Coords, MyCobot};
 pub enum RobotCmd {
     Connect { port: String, baud: u32 },
     Disconnect,
+    RawDump,
     GetAngles,
     SendAngles { angles: [f32; 6], speed: u8 },
     SendAngle { joint: u8, angle: f32, speed: u8 },
@@ -34,6 +35,7 @@ pub enum RobotCmd {
 pub enum RobotResult {
     Connected,
     Disconnected,
+    RawDump(String),
     Angles(Angles),
     Coords(Coords),
     Speed(u8),
@@ -65,12 +67,12 @@ pub struct RobotApp {
     // displayed state
     angles: [f32; 6],
     target_angles: [f32; 6],
-    coords: [f32; 6],      // x y z rx ry rz
+    coords: [f32; 6],
     target_coords: [f32; 6],
     speed: u8,
     gripper_value: u8,
     led: [u8; 3],
-    coord_mode: u8,        // 0=angular 1=linear
+    coord_mode: u8,
 
     // log
     log: Vec<String>,
@@ -157,11 +159,14 @@ impl RobotApp {
             match r {
                 RobotResult::Connected => {
                     self.connected = true;
-                    self.log("Connected.");
+                    self.log("Connected. (M5Stack 부팅 대기 완료)");
                 }
                 RobotResult::Disconnected => {
                     self.connected = false;
                     self.log("Disconnected.");
+                }
+                RobotResult::RawDump(s) => {
+                    self.log(format!("[RAW] {s}"));
                 }
                 RobotResult::Angles(a) => {
                     self.angles = a.as_array();
@@ -211,6 +216,7 @@ impl RobotApp {
 
 fn dispatch(robot: &mut MyCobot, cmd: &RobotCmd) -> RobotResult {
     match cmd {
+        RobotCmd::RawDump => RobotResult::RawDump(robot.raw_dump()),
         RobotCmd::GetAngles => match robot.get_angles() {
             Ok(a) => RobotResult::Angles(a),
             Err(e) => RobotResult::Err(e.to_string()),
@@ -288,7 +294,14 @@ impl eframe::App for RobotApp {
                     });
 
                 ui.label("Baud:");
-                ui.text_edit_singleline(&mut self.baud_input);
+                // 숫자 한 글자 너비 × 8 + 여백으로 입력창 크기 결정
+                let digit_w = ui.fonts(|f| {
+                    f.glyph_width(&egui::FontId::proportional(14.0), '0')
+                });
+                let baud_w = digit_w * 8.0 + ui.spacing().button_padding.x * 2.0;
+                ui.add(egui::TextEdit::singleline(&mut self.baud_input).desired_width(baud_w));
+
+                ui.add_space(-30.0);
 
                 let connect_label = if self.connected { "Disconnect" } else { "Connect" };
                 if ui.button(connect_label).clicked() && !busy {
@@ -311,6 +324,10 @@ impl eframe::App for RobotApp {
                 let status_text = if self.connected { "● Connected" } else { "● Disconnected" };
                 ui.label(RichText::new(status_text).color(status_color));
 
+                if ui.add_enabled(self.connected && !busy, egui::Button::new("🔍 Raw Debug")).clicked() {
+                    self.send(RobotCmd::RawDump);
+                }
+
                 if busy {
                     ui.spinner();
                 }
@@ -329,6 +346,8 @@ impl eframe::App for RobotApp {
                         for line in &self.log {
                             let color = if line.starts_with("Error") {
                                 Color32::LIGHT_RED
+                            } else if line.starts_with("[RAW]") {
+                                Color32::YELLOW
                             } else {
                                 Color32::GRAY
                             };
@@ -409,7 +428,6 @@ impl RobotApp {
     fn angles_panel(&mut self, ui: &mut Ui, busy: bool) {
         let en = self.connected && !busy;
 
-        // current angles display
         ui.horizontal(|ui| {
             if ui.add_enabled(en, egui::Button::new("Read Angles")).clicked() {
                 self.send(RobotCmd::GetAngles);
