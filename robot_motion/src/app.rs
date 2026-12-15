@@ -320,6 +320,8 @@ impl eframe::App for MotionApp {
                 ui.label("Baud:");
                 ui.text_edit_singleline(&mut self.baud_input);
 
+                ui.add_space(-100.0);
+
                 let connect_label = if self.connected { "Disconnect" } else { "Connect" };
                 if ui.button(connect_label).clicked() && !busy {
                     if self.connected {
@@ -538,3 +540,5 @@ impl MotionApp {
             });
     }
 }
+
+
