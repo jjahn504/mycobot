@@ -2547,6 +2547,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "robot_connect"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "serialport",
+]
+
+[[package]]
 name = "robot_motion"
 version = "0.1.0"
 dependencies = [

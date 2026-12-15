@@ -1,0 +1,10 @@
+[package]
+name = "robot_connect"
+version = "0.1.0"
+edition = "2021"
+description = "MyCobot 280 M5Stack connection manager"
+
+[dependencies]
+eframe = "0.31"
+egui = "0.31"
+serialport = "4"
