@@ -66,6 +66,8 @@ enum RobotCmd {
     GoHome { speed: u8 },
     GetCoords,
     RunMotion { name: String, waypoints: Vec<[f32; 6]>, speed: u8 },
+    ReleaseAll,
+    FocusAll,
 }
 
 #[derive(Debug, Clone)]
@@ -246,6 +248,8 @@ impl MotionApp {
 
 fn dispatch(robot: &mut MyCobot, cmd: &RobotCmd, shared: &Arc<Mutex<Shared>>) -> RobotResult {
     match cmd {
+        RobotCmd::ReleaseAll => robot.release_all_servos().map(|_| RobotResult::Ok).unwrap_or_else(|e| RobotResult::Err(e.to_string())),
+        RobotCmd::FocusAll => robot.power_on().map(|_| RobotResult::Ok).unwrap_or_else(|e| RobotResult::Err(e.to_string())),
         RobotCmd::Stop => robot.stop().map(|_| RobotResult::Stopped).unwrap_or_else(|e| RobotResult::Err(e.to_string())),
 
         RobotCmd::GoHome { speed } => {
@@ -511,6 +515,32 @@ impl MotionApp {
                 } else {
                     ui.label(RichText::new("웨이포인트 없음 — 로봇을 원하는 위치로 이동 후 아래 버튼을 누르세요.").small().color(Color32::GRAY));
                 }
+
+                ui.add_space(4.0);
+
+                // 서보 해제 / 고정
+                ui.horizontal(|ui| {
+                    let release_btn = egui::Button::new(
+                        RichText::new("🔓 서보 해제").color(Color32::from_rgb(255, 200, 80))
+                    );
+                    if ui.add_enabled(en, release_btn)
+                        .on_hover_text("모든 서보 토크를 끕니다 — 팔을 손으로 움직일 수 있습니다")
+                        .clicked()
+                    {
+                        self.send(RobotCmd::ReleaseAll);
+                        self.log("🔓 서보 해제 — 팔을 원하는 위치로 이동하세요");
+                    }
+                    let focus_btn = egui::Button::new(
+                        RichText::new("🔒 서보 고정").color(Color32::from_rgb(100, 200, 255))
+                    );
+                    if ui.add_enabled(en, focus_btn)
+                        .on_hover_text("모든 서보 토크를 다시 켭니다")
+                        .clicked()
+                    {
+                        self.send(RobotCmd::FocusAll);
+                        self.log("🔒 서보 고정");
+                    }
+                });
 
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
