@@ -1,0 +1,133 @@
+use std::io::{Read, Write};
+use std::time::{Duration, Instant};
+
+use crate::error::{Error, Result};
+use crate::protocol::{self, cmd, FOOTER, HEADER};
+
+#[derive(Debug, Clone, Default)]
+pub struct Angles {
+    pub j1: f32,
+    pub j2: f32,
+    pub j3: f32,
+    pub j4: f32,
+    pub j5: f32,
+    pub j6: f32,
+}
+
+impl Angles {
+    pub fn as_array(&self) -> [f32; 6] {
+        [self.j1, self.j2, self.j3, self.j4, self.j5, self.j6]
+    }
+
+    pub fn from_array(a: [f32; 6]) -> Self {
+        Self { j1: a[0], j2: a[1], j3: a[2], j4: a[3], j5: a[4], j6: a[5] }
+    }
+}
+
+pub struct MyCobot {
+    port: Box<dyn serialport::SerialPort>,
+}
+
+impl MyCobot {
+    pub fn connect(port_name: &str, baud: u32) -> Result<Self> {
+        let port = serialport::new(port_name, baud)
+            .timeout(Duration::from_millis(100))
+            .open()?;
+        Ok(Self { port })
+    }
+
+    fn write_frame(&mut self, command: u8, data: &[u8]) -> Result<()> {
+        let frame = protocol::build_frame(command, data);
+        self.port.write_all(&frame)?;
+        self.port.flush()?;
+        Ok(())
+    }
+
+    fn read_response(&mut self, expected_cmd: u8) -> Result<Vec<u8>> {
+        let deadline = Instant::now() + Duration::from_millis(1_000);
+        enum S { H1, H2, Len, Data, Footer }
+        let mut s = S::H1;
+        let mut frame: Vec<u8> = Vec::with_capacity(16);
+        let mut frame_len = 0usize;
+
+        loop {
+            if Instant::now() > deadline {
+                return Err(Error::Timeout);
+            }
+            let mut b = [0u8; 1];
+            let n = match self.port.read(&mut b) {
+                Ok(n) => n,
+                Err(ref e)
+                    if e.kind() == std::io::ErrorKind::TimedOut
+                        || e.kind() == std::io::ErrorKind::WouldBlock =>
+                { 0 }
+                Err(e) => return Err(e.into()),
+            };
+            if n == 0 { continue; }
+
+            s = match s {
+                S::H1 => { if b[0] == HEADER { S::H2 } else { S::H1 } }
+                S::H2 => { if b[0] == HEADER { S::Len } else { S::H1 } }
+                S::Len => {
+                    let l = b[0] as usize;
+                    if l == 0 { S::H1 } else { frame_len = l; frame.clear(); S::Data }
+                }
+                S::Data => {
+                    frame.push(b[0]);
+                    if frame.len() >= frame_len { S::Footer } else { S::Data }
+                }
+                S::Footer => {
+                    if b[0] == FOOTER && frame.first() == Some(&expected_cmd) {
+                        return Ok(frame[1..].to_vec());
+                    }
+                    frame.clear();
+                    S::H1
+                }
+            };
+        }
+    }
+
+    fn query(&mut self, command: u8, data: &[u8]) -> Result<Vec<u8>> {
+        self.port.clear(serialport::ClearBuffer::Input).ok();
+        self.write_frame(command, data)?;
+        self.read_response(command)
+    }
+
+    fn send(&mut self, command: u8, data: &[u8]) -> Result<()> {
+        self.write_frame(command, data)
+    }
+
+    pub fn power_on(&mut self) -> Result<()> { self.send(cmd::POWER_ON, &[]) }
+    pub fn power_off(&mut self) -> Result<()> { self.send(cmd::POWER_OFF, &[]) }
+    pub fn release_all_servos(&mut self) -> Result<()> { self.send(cmd::RELEASE_ALL_SERVOS, &[]) }
+
+    pub fn get_angles(&mut self) -> Result<Angles> {
+        let r = self.query(cmd::GET_ANGLES, &[])?;
+        if r.len() < 12 { return Err(Error::InvalidResponse); }
+        Ok(Angles {
+            j1: protocol::decode_angle([r[0], r[1]]),
+            j2: protocol::decode_angle([r[2], r[3]]),
+            j3: protocol::decode_angle([r[4], r[5]]),
+            j4: protocol::decode_angle([r[6], r[7]]),
+            j5: protocol::decode_angle([r[8], r[9]]),
+            j6: protocol::decode_angle([r[10], r[11]]),
+        })
+    }
+
+    pub fn send_angles(&mut self, angles: &Angles, speed: u8) -> Result<()> {
+        let speed = speed.clamp(1, 100);
+        let mut data = Vec::with_capacity(13);
+        for a in angles.as_array() {
+            data.extend_from_slice(&protocol::encode_angle(a));
+        }
+        data.push(speed);
+        self.send(cmd::SEND_ANGLES, &data)
+    }
+
+    pub fn stop(&mut self) -> Result<()> { self.send(cmd::STOP, &[]) }
+
+    pub fn set_gripper_state(&mut self, open: bool, speed: u8) -> Result<()> {
+        let state = if open { 0u8 } else { 1u8 };
+        self.send(cmd::SET_GRIPPER_STATE, &[state, speed.clamp(1, 100)])
+    }
+}
