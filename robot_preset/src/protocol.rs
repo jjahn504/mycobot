@@ -17,16 +17,17 @@ pub mod cmd {
     pub const IS_MOVING: u8 = 0x2B;
     pub const GET_SPEED: u8 = 0x40;
     pub const SET_SPEED: u8 = 0x41;
-    pub const RELEASE_SERVO: u8 = 0x54;
-    pub const FOCUS_SERVO: u8 = 0x55;
-    pub const SET_GRIPPER_STATE: u8 = 0x61;
-    pub const SET_GRIPPER_VALUE: u8 = 0x62;
+    pub const RELEASE_SERVO: u8 = 0x56;
+    pub const FOCUS_SERVO: u8 = 0x57;
+    pub const SET_GRIPPER_STATE: u8 = 0x66;
+    pub const SET_GRIPPER_VALUE: u8 = 0x67;
     pub const GET_GRIPPER_VALUE: u8 = 0x65;
     pub const SET_COLOR: u8 = 0x6A;
 }
 
 pub fn build_frame(command: u8, data: &[u8]) -> Vec<u8> {
-    let len = (1 + data.len()) as u8;
+    // LEN = CMD(1) + DATA(n) + FOOTER(1), per protocol spec
+    let len = (2 + data.len()) as u8;
     let mut frame = vec![HEADER, HEADER, len, command];
     frame.extend_from_slice(data);
     frame.push(FOOTER);

@@ -30,9 +30,17 @@ pub struct MyCobot {
 
 impl MyCobot {
     pub fn connect(port_name: &str, baud: u32) -> Result<Self> {
-        let port = serialport::new(port_name, baud)
+        let mut port = serialport::new(port_name, baud)
+            .data_bits(serialport::DataBits::Eight)
+            .parity(serialport::Parity::None)
+            .stop_bits(serialport::StopBits::One)
+            .flow_control(serialport::FlowControl::None)
             .timeout(Duration::from_millis(100))
             .open()?;
+        port.write_data_terminal_ready(false).ok();
+        port.write_request_to_send(false).ok();
+        std::thread::sleep(Duration::from_millis(2_000));
+        port.clear(serialport::ClearBuffer::Input).ok();
         Ok(Self { port })
     }
 
@@ -44,7 +52,7 @@ impl MyCobot {
     }
 
     fn read_response(&mut self, expected_cmd: u8) -> Result<Vec<u8>> {
-        let deadline = Instant::now() + Duration::from_millis(1_000);
+        let deadline = Instant::now() + Duration::from_millis(3_000);
         enum S { H1, H2, Len, Data, Footer }
         let mut s = S::H1;
         let mut frame: Vec<u8> = Vec::with_capacity(16);
@@ -70,7 +78,8 @@ impl MyCobot {
                 S::H2 => { if b[0] == HEADER { S::Len } else { S::H1 } }
                 S::Len => {
                     let l = b[0] as usize;
-                    if l == 0 { S::H1 } else { frame_len = l; frame.clear(); S::Data }
+                    // LEN includes FOOTER byte; actual CMD+DATA count is LEN-1
+                    if l < 2 { S::H1 } else { frame_len = l - 1; frame.clear(); S::Data }
                 }
                 S::Data => {
                     frame.push(b[0]);
