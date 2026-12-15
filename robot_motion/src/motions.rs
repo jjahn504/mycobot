@@ -6,8 +6,8 @@ pub struct Motion {
 
 // 기본 작업 공간 설정 (MyCobot 280 기준)
 const CX: f32 = 150.0; // 중심 X (mm)
-const CY: f32 = 0.0;   // 중심 Y (mm)
-const Z: f32 = 150.0;  // 작업 높이 (mm)
+const CY: f32 = 0.0; // 중심 Y (mm)
+const Z: f32 = 150.0; // 작업 높이 (mm)
 const RX: f32 = 180.0; // 툴 아래 방향
 const RY: f32 = 0.0;
 const RZ: f32 = 0.0;
@@ -32,7 +32,11 @@ fn circle() -> Motion {
             wp(CX + r * a.cos(), CY + r * a.sin())
         })
         .collect();
-    Motion { name: "원 그리기", icon: "⭕", waypoints }
+    Motion {
+        name: "원 그리기",
+        icon: "⭕",
+        waypoints,
+    }
 }
 
 fn triangle() -> Motion {
@@ -45,7 +49,11 @@ fn triangle() -> Motion {
             wp(CX + r * a.cos(), CY + r * a.sin())
         })
         .collect();
-    Motion { name: "세모 그리기", icon: "🔺", waypoints }
+    Motion {
+        name: "세모 그리기",
+        icon: "🔺",
+        waypoints,
+    }
 }
 
 fn heart() -> Motion {
@@ -57,15 +65,17 @@ fn heart() -> Motion {
         .map(|i| {
             let t = 2.0 * PI * i as f32 / n as f32;
             let hx = 16.0 * t.sin().powi(3);
-            let hy = 13.0 * t.cos()
-                - 5.0 * (2.0 * t).cos()
-                - 2.0 * (3.0 * t).cos()
-                - (4.0 * t).cos();
+            let hy =
+                13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
             // hy를 반전해 뾰족한 끝이 아래를 향하도록
             wp(CX + scale * hx, CY - scale * hy)
         })
         .collect();
-    Motion { name: "하트 그리기", icon: "❤️", waypoints }
+    Motion {
+        name: "하트 그리기",
+        icon: "❤️❤️",
+        waypoints,
+    }
 }
 
 fn square() -> Motion {
@@ -78,5 +88,9 @@ fn square() -> Motion {
         (CX - h, CY + h), // 시작점으로 복귀 (닫기)
     ];
     let waypoints = corners.iter().map(|&(x, y)| wp(x, y)).collect();
-    Motion { name: "네모 그리기", icon: "🟦", waypoints }
+    Motion {
+        name: "네모 그리기",
+        icon: "🟦",
+        waypoints,
+    }
 }
