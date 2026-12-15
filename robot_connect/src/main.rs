@@ -12,8 +12,10 @@ use eframe::egui::{self, Color32, RichText};
 
 const HEADER: u8 = 0xFE;
 const FOOTER: u8 = 0xFA;
-const CMD_ATOM_STATUS: u8 = 0x12; // "Atom status query" – returns 01 if powered
+const CMD_ATOM_STATUS: u8 = 0x12;
 const CMD_SET_COLOR: u8 = 0x6A;
+const CMD_SEND_ANGLE: u8 = 0x21;
+const CMD_IS_MOVING: u8 = 0x2B;
 
 fn build_frame(cmd: u8, data: &[u8]) -> Vec<u8> {
     // LEN = CMD(1) + DATA(n) + FOOTER(1)
@@ -78,14 +80,16 @@ enum Cmd {
     Connect { port: String },
     Disconnect,
     SetColor { r: u8, g: u8, b: u8 },
+    SendAngle { joint: u8, angle: f32, speed: u8 },
 }
 
 #[derive(Debug)]
 enum Resp {
-    Log(String),   // progress during multi-step connect
+    Log(String),
     Connected,
     Disconnected,
     Ok,
+    MoveDone,
     Err(String),
 }
 
@@ -96,8 +100,11 @@ struct App {
     port_sel: String,
     connected: bool,
     connecting: bool,
+    busy: bool,
     rgb: [f32; 3],
-    log: Vec<(String, bool)>, // (msg, is_err)
+    j6_angle: f32,
+    j6_speed: u8,
+    log: Vec<(String, bool)>,
 
     cmd_tx: std::sync::mpsc::SyncSender<Cmd>,
     resp_queue: Arc<Mutex<VecDeque<Resp>>>,
@@ -197,6 +204,38 @@ impl App {
                             push(&queue_w, Resp::Err("Not connected".into()));
                         }
                     }
+
+                    // ── send single joint angle ───────────────────────────────
+                    Cmd::SendAngle { joint, angle, speed } => {
+                        if let Some(ref mut p) = port {
+                            let val = (angle * 100.0).round() as i16;
+                            let [ah, al] = val.to_be_bytes();
+                            let frame = build_frame(CMD_SEND_ANGLE, &[joint, ah, al, speed.clamp(1, 100)]);
+                            match p.write_all(&frame).and_then(|_| p.flush()) {
+                                Err(e) => { push(&queue_w, Resp::Err(e.to_string())); }
+                                Ok(_) => {
+                                    // Wait for motion to complete
+                                    thread::sleep(Duration::from_millis(200));
+                                    let deadline = Instant::now() + Duration::from_secs(30);
+                                    loop {
+                                        if Instant::now() > deadline { break; }
+                                        p.clear(serialport::ClearBuffer::Input).ok();
+                                        let q = build_frame(CMD_IS_MOVING, &[]);
+                                        if p.write_all(&q).is_err() || p.flush().is_err() { break; }
+                                        match read_response(p, CMD_IS_MOVING, Duration::from_millis(1_000)) {
+                                            Some(d) if d.first().copied().unwrap_or(0) == 0 => break,
+                                            None => break,
+                                            _ => {}
+                                        }
+                                        thread::sleep(Duration::from_millis(100));
+                                    }
+                                    push(&queue_w, Resp::MoveDone);
+                                }
+                            }
+                        } else {
+                            push(&queue_w, Resp::Err("Not connected".into()));
+                        }
+                    }
                 }
             }
         });
@@ -208,7 +247,10 @@ impl App {
             port_sel,
             connected: false,
             connecting: false,
+            busy: false,
             rgb: [0.0, 1.0, 0.0],
+            j6_angle: 0.0,
+            j6_speed: 50,
             log: Vec::new(),
             cmd_tx,
             resp_queue: queue,
@@ -240,8 +282,13 @@ impl App {
                     let [r, g, b] = self.rgb.map(|v| (v * 255.0) as u8);
                     self.push_log(format!("LED → R:{r} G:{g} B:{b}"), false);
                 }
+                Resp::MoveDone => {
+                    self.busy = false;
+                    self.push_log(format!("J6 → {:.1}°", self.j6_angle), false);
+                }
                 Resp::Err(e) => {
                     self.connecting = false;
+                    self.busy = false;
                     self.push_log(format!("Error: {e}"), true);
                 }
             }
@@ -326,44 +373,77 @@ impl eframe::App for App {
                 });
         });
 
-        // ── LED controls ─────────────────────────────────────────────────────
+        // ── LED + J6 controls ────────────────────────────────────────────────
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(8.0);
-            ui.heading("LED Color");
-            ui.add_space(12.0);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.heading("LED Color");
+                ui.add_space(8.0);
 
-            let labels = [("R", Color32::from_rgb(220, 80, 80)),
-                          ("G", Color32::from_rgb(80, 200, 80)),
-                          ("B", Color32::from_rgb(80, 130, 220))];
+                let labels = [("R", Color32::from_rgb(220, 80, 80)),
+                              ("G", Color32::from_rgb(80, 200, 80)),
+                              ("B", Color32::from_rgb(80, 130, 220))];
 
-            for (i, (label, color)) in labels.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(*label).color(*color).strong());
-                    ui.add(egui::Slider::new(&mut self.rgb[i], 0.0..=1.0)
-                        .show_value(true)
-                        .custom_formatter(|v, _| format!("{}", (v * 255.0) as u8))
-                        .custom_parser(|s| s.parse::<f64>().ok().map(|v| v / 255.0)));
-                });
-            }
-
-            ui.add_space(16.0);
-
-            ui.horizontal(|ui| {
-                let preview = Color32::from_rgb(
-                    (self.rgb[0] * 255.0) as u8,
-                    (self.rgb[1] * 255.0) as u8,
-                    (self.rgb[2] * 255.0) as u8,
-                );
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(80.0, 40.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 6.0, preview);
-                ui.add_space(12.0);
-                if ui.add_enabled(
-                    self.connected,
-                    egui::Button::new("Set LED").min_size(egui::vec2(80.0, 40.0)),
-                ).clicked() {
-                    let [r, g, b] = self.rgb.map(|v| (v * 255.0) as u8);
-                    self.send(Cmd::SetColor { r, g, b });
+                for (i, (label, color)) in labels.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(*label).color(*color).strong());
+                        ui.add(egui::Slider::new(&mut self.rgb[i], 0.0..=1.0)
+                            .show_value(true)
+                            .custom_formatter(|v, _| format!("{}", (v * 255.0) as u8))
+                            .custom_parser(|s| s.parse::<f64>().ok().map(|v| v / 255.0)));
+                    });
                 }
+
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    let preview = Color32::from_rgb(
+                        (self.rgb[0] * 255.0) as u8,
+                        (self.rgb[1] * 255.0) as u8,
+                        (self.rgb[2] * 255.0) as u8,
+                    );
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(80.0, 40.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 6.0, preview);
+                    ui.add_space(12.0);
+                    if ui.add_enabled(
+                        self.connected && !self.busy,
+                        egui::Button::new("Set LED").min_size(egui::vec2(80.0, 40.0)),
+                    ).clicked() {
+                        let [r, g, b] = self.rgb.map(|v| (v * 255.0) as u8);
+                        self.send(Cmd::SetColor { r, g, b });
+                    }
+                });
+
+                ui.add_space(16.0);
+                ui.separator();
+                ui.add_space(8.0);
+                ui.heading("J6 Motor");
+                ui.add_space(8.0);
+
+                ui.horizontal(|ui| {
+                    ui.label("Angle:");
+                    ui.add(egui::Slider::new(&mut self.j6_angle, -170.0_f32..=170.0).suffix("°"));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Speed:");
+                    let mut s = self.j6_speed as i32;
+                    ui.add(egui::Slider::new(&mut s, 1..=100));
+                    self.j6_speed = s as u8;
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let can_send = self.connected && !self.busy;
+                    if ui.add_enabled(
+                        can_send,
+                        egui::Button::new("Send J6").min_size(egui::vec2(80.0, 32.0)),
+                    ).clicked() {
+                        self.busy = true;
+                        self.send(Cmd::SendAngle { joint: 6, angle: self.j6_angle, speed: self.j6_speed });
+                    }
+                    if self.busy {
+                        ui.spinner();
+                        ui.label(RichText::new("Moving...").color(Color32::YELLOW));
+                    }
+                });
             });
         });
     }
@@ -372,9 +452,8 @@ impl eframe::App for App {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("MyCobot LED")
-            .with_inner_size([360.0, 320.0])
-            .with_resizable(false),
+            .with_title("MyCobot Connect")
+            .with_inner_size([380.0, 480.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -383,3 +462,4 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )
 }
+
