@@ -1,3 +1,5 @@
+#![windows_subsystem = "windows"]
+
 mod app;
 mod error;
 mod motions;
@@ -17,6 +19,35 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "MyCobot Motion",
         options,
-        Box::new(|cc| Ok(Box::new(MotionApp::new(cc)))),
+        Box::new(|cc| {
+            setup_fonts(&cc.egui_ctx);
+            Ok(Box::new(MotionApp::new(cc)))
+        }),
     )
+}
+
+fn setup_fonts(ctx: &egui::Context) {
+    let font_path = "C:/Windows/Fonts/malgun.ttf";
+    let Ok(font_data) = std::fs::read(font_path) else {
+        return;
+    };
+
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "malgun".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_owned(font_data)),
+    );
+
+    fonts
+        .families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "malgun".to_owned());
+    fonts
+        .families
+        .get_mut(&egui::FontFamily::Monospace)
+        .unwrap()
+        .push("malgun".to_owned());
+
+    ctx.set_fonts(fonts);
 }
