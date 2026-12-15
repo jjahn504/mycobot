@@ -19,7 +19,7 @@ fn wp(x: f32, y: f32) -> [f32; 6] {
 }
 
 pub fn all_motions() -> Vec<Motion> {
-    vec![circle(), triangle(), square()]
+    vec![circle(), triangle(), square(), heart()]
 }
 
 fn circle() -> Motion {
@@ -46,6 +46,26 @@ fn triangle() -> Motion {
         })
         .collect();
     Motion { name: "세모 그리기", icon: "🔺", waypoints }
+}
+
+fn heart() -> Motion {
+    use std::f32::consts::PI;
+    // 매개변수 하트 곡선: x = 16·sin³t,  y = 13·cos t − 5·cos 2t − 2·cos 3t − cos 4t
+    let n = 32usize;
+    let scale = 3.0_f32; // mm per unit → 약 ±48 mm
+    let waypoints = (0..=n)
+        .map(|i| {
+            let t = 2.0 * PI * i as f32 / n as f32;
+            let hx = 16.0 * t.sin().powi(3);
+            let hy = 13.0 * t.cos()
+                - 5.0 * (2.0 * t).cos()
+                - 2.0 * (3.0 * t).cos()
+                - (4.0 * t).cos();
+            // hy를 반전해 뾰족한 끝이 아래를 향하도록
+            wp(CX + scale * hx, CY - scale * hy)
+        })
+        .collect();
+    Motion { name: "하트 그리기", icon: "❤️", waypoints }
 }
 
 fn square() -> Motion {
